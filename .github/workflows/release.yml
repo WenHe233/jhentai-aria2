@@ -229,6 +229,7 @@ jobs:
         if: steps.resolve.outputs.needs_build == 'true' && (steps.apply_patch.outcome == 'failure' || steps.analyze.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.resolve.outputs.tag }}
           PATCH_OUTCOME: ${{ steps.apply_patch.outcome }}
         run: |
@@ -514,6 +515,7 @@ jobs:
       - name: Verify all 8 assets & publish atomically
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           IS_LATEST: ${{ needs.prepare.outputs.is_latest }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
@@ -594,7 +596,7 @@ jobs:
               --target "${GITHUB_SHA}" \
               --title "${TAG} (Aria2)" \
               --notes-file /tmp/release_notes.md \
-              --draft "${PRE_ARGS[@]}"
+              --draft ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
 
             VERIFY_REL=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
               | jq -s 'add // []' \
