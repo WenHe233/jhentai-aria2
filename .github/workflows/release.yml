@@ -1,0 +1,619 @@
+name: Aria2 Patch, Build & Release
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Specific upstream release tag (empty = latest official release)'
+        required: false
+        default: ''
+        type: string
+      force_rebuild:
+        description: 'Rebuild and clobber assets even if release already exists'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: aria2-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Pre-Flight Check, 3-Way Patch & Analyze
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      is_latest: ${{ steps.resolve.outputs.is_latest }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      flutter_version: ${{ steps.toolchain.outputs.flutter_version }}
+      flutter_channel: ${{ steps.toolchain.outputs.flutter_channel }}
+      java_version: ${{ steps.toolchain.outputs.java_version }}
+      java_distro: ${{ steps.toolchain.outputs.java_distro }}
+      matrix: ${{ steps.toolchain.outputs.matrix || '{"include":[{"target":"skip","os":"ubuntu-latest","artifact_name":"skip","artifact_path":"skip","pod_dir":"","cache_pod_key":""}]}' }}
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream release & check idempotency
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          LATEST_JSON=$(gh api "repos/jiangtian616/JHenTai/releases/latest")
+          LATEST_TAG=$(echo "$LATEST_JSON" | jq -r '.tag_name')
+
+          if [ -n "$INPUT_TAG" ]; then
+            INPUT_ENC=$(jq -rn --arg t "$INPUT_TAG" '$t | @uri')
+            TARGET_JSON=$(gh api "repos/jiangtian616/JHenTai/releases/tags/${INPUT_ENC}")
+            IS_DRAFT=$(echo "$TARGET_JSON" | jq -r '.draft')
+            IS_PRE=$(echo "$TARGET_JSON" | jq -r '.prerelease')
+            if [ "$IS_DRAFT" != "false" ]; then
+              echo "::error::Upstream tag ${INPUT_TAG} is a draft release."
+              exit 1
+            fi
+            TAG="$INPUT_TAG"
+          else
+            IS_DRAFT=$(echo "$LATEST_JSON" | jq -r '.draft')
+            IS_PRE=$(echo "$LATEST_JSON" | jq -r '.prerelease')
+            if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "null" ] || [ "$IS_DRAFT" != "false" ] || [ "$IS_PRE" != "false" ]; then
+              echo "::error::Invalid upstream latest release response."
+              exit 1
+            fi
+            TAG="$LATEST_TAG"
+          fi
+
+          TAG_ENC=$(jq -rn --arg t "$TAG" '$t | @uri')
+          IS_LATEST="false"
+          if [ "$TAG" = "$LATEST_TAG" ] && [ "$IS_PRE" = "false" ]; then
+            IS_LATEST="true"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+
+          # GET /releases/tags/{tag} returns 200 ONLY for published (draft:false) releases (404 on drafts)
+          NEEDS_BUILD="true"
+          if [ "$FORCE_REBUILD" != "true" ]; then
+            if OWN_REL=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG_ENC}" 2>/dev/null); then
+              UPLOADED_COUNT=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and .size > 0)] | length')
+              HAS_APK=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and (.name | endswith(".apk")))] | length')
+              HAS_DEB=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and (.name | endswith(".deb")))] | length')
+              HAS_DMG=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and (.name | endswith(".dmg")))] | length')
+              HAS_ZIP=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and (.name | endswith("_Windows.zip")))] | length')
+              HAS_IPA=$(echo "$OWN_REL" | jq '[.assets[] | select(.state == "uploaded" and (.name | endswith(".ipa")))] | length')
+              if [ "$UPLOADED_COUNT" -ge 8 ] && [ "$HAS_APK" -eq 3 ] && [ "$HAS_DEB" -eq 2 ] && [ "$HAS_DMG" -eq 1 ] && [ "$HAS_ZIP" -eq 1 ] && [ "$HAS_IPA" -eq 1 ]; then
+                echo "Release ${TAG} already published with all 8 verified assets. Skipping."
+                NEEDS_BUILD="false"
+              fi
+            fi
+          fi
+          echo "needs_build=${NEEDS_BUILD}" >> "$GITHUB_OUTPUT"
+
+      - name: Full clone upstream JHenTai & checkout release tag
+        if: steps.resolve.outputs.needs_build == 'true'
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          # MANDATORY full clone (~64.8 MB, NO --depth 1, NO --filter=blob:none) so 100% of 3-way pre-image blobs are local
+          git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/jiangtian616/JHenTai.git upstream
+          git -C upstream checkout "refs/tags/${TAG}"
+
+      - name: Apply Aria2 squashed patch (git am --3way)
+        id: apply_patch
+        if: steps.resolve.outputs.needs_build == 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          # NEVER use `git apply --3way --check` (returns exit 0 on conflict!). Use `git am --3way` with explicit identity.
+          if ! git -C upstream \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            am --3way "$GITHUB_WORKSPACE/patches/0001-feat-aria2-archive-push.patch" > /tmp/patch.log 2>&1; then
+            echo "--- Conflicted Files ---" >> /tmp/patch.log
+            git -C upstream diff --name-only --diff-filter=U >> /tmp/patch.log || true
+            git -C upstream am --abort || true
+            cat /tmp/patch.log
+            exit 1
+          fi
+          cat /tmp/patch.log
+
+      - name: Extract dynamic upstream toolchain & runner matrix
+        id: toolchain
+        if: steps.resolve.outputs.needs_build == 'true' && steps.apply_patch.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || { sudo apt-get update -y && sudo apt-get install -y python3-yaml; }
+          python3 - << 'PY' >> "$GITHUB_OUTPUT"
+          import json, yaml
+          with open("upstream/.github/workflows/build_publish.yml", "r", encoding="utf-8") as f:
+              wf = yaml.safe_load(f)
+          build = wf.get("jobs", {}).get("Build", {})
+          flutter_ver = str(build.get("env", {}).get("FLUTTER_VERSION", "3.44.8")).strip()
+          flutter_chan = "master"
+          java_ver = "17"
+          java_distro = "zulu"
+          for step in build.get("steps", []):
+              uses = str(step.get("uses", ""))
+              with_cfg = step.get("with", {}) or {}
+              if "subosito/flutter-action" in uses and "channel" in with_cfg:
+                  flutter_chan = str(with_cfg["channel"]).strip()
+              if "actions/setup-java" in uses:
+                  java_ver = str(with_cfg.get("java-version", java_ver)).strip()
+                  java_distro = str(with_cfg.get("distribution", java_distro)).strip()
+
+          os_by_target = {}
+          for item in build.get("strategy", {}).get("matrix", {}).get("include", []):
+              t = str(item.get("target", "")).strip()
+              if t and item.get("os"):
+                  os_by_target[t] = str(item["os"]).strip()
+
+          targets = [
+              {"target": "Android",         "os": os_by_target.get("Android", "ubuntu-latest"),         "artifact_name": "release-Android",         "artifact_path": "upstream/build/app/outputs/apk/release/JHenTai-*-aria2-*.apk", "pod_dir": "",      "cache_pod_key": ""},
+              {"target": "Windows",         "os": os_by_target.get("Windows", "windows-2022"),          "artifact_name": "release-Windows",         "artifact_path": "upstream/build/windows/JHenTai_*_aria2_Windows.zip",          "pod_dir": "",      "cache_pod_key": ""},
+              {"target": "Linux-x64-deb",   "os": os_by_target.get("Linux-x64-deb", "ubuntu-22.04"),    "artifact_name": "release-Linux-x64-deb",   "artifact_path": "upstream/build/linux/JHenTai-*-aria2-Linux-x64.deb",          "pod_dir": "",      "cache_pod_key": ""},
+              {"target": "Linux-arm64-deb", "os": os_by_target.get("Linux-arm64-deb", "ubuntu-22.04-arm"), "artifact_name": "release-Linux-arm64-deb", "artifact_path": "upstream/build/linux/JHenTai-*-aria2-Linux-arm64.deb",        "pod_dir": "",      "cache_pod_key": ""},
+              {"target": "iOS",             "os": os_by_target.get("iOS", "macos-latest"),              "artifact_name": "release-iOS",             "artifact_path": "upstream/build/JHenTai_*_aria2.ipa",                          "pod_dir": "ios",   "cache_pod_key": "ios-pods"},
+              {"target": "macOS",           "os": os_by_target.get("macOS", "macos-latest"),            "artifact_name": "release-macOS",           "artifact_path": "upstream/JHenTai-*-aria2.dmg",                                "pod_dir": "macos", "cache_pod_key": "macos-pods"},
+          ]
+          print(f"flutter_version={flutter_ver}")
+          print(f"flutter_channel={flutter_chan}")
+          print(f"java_version={java_ver}")
+          print(f"java_distro={java_distro}")
+          print("matrix=" + json.dumps({"include": targets}, separators=(",", ":")))
+          PY
+
+      - name: Configure optional JH_API_SECRET_CONFIG (preserve tracked stub if unset)
+        if: steps.resolve.outputs.needs_build == 'true' && steps.apply_patch.outcome == 'success'
+        working-directory: upstream
+        env:
+          JH_API_SECRET_CONFIG: ${{ secrets.JH_API_SECRET_CONFIG }}
+        run: |
+          if [ -n "$JH_API_SECRET_CONFIG" ]; then
+            printf '%s\n' "$JH_API_SECRET_CONFIG" > lib/src/config/jh_api_secret_config.dart
+          fi
+
+      - name: Setup Flutter for semantic compile gate
+        if: steps.resolve.outputs.needs_build == 'true' && steps.apply_patch.outcome == 'success'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.toolchain.outputs.flutter_version }}
+          channel: ${{ steps.toolchain.outputs.flutter_channel }}
+          cache: true
+
+      # Separate step (no continue-on-error) so transient network blips on 14 git deps NEVER open false-positive conflict Issues
+      - name: Flutter Pub Get (with 3x network retry)
+        if: steps.resolve.outputs.needs_build == 'true' && steps.apply_patch.outcome == 'success'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if flutter pub get; then exit 0; fi
+            echo "::warning::flutter pub get attempt ${attempt}/3 failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::flutter pub get failed after 3 attempts (network/git dependency error)."
+          exit 1
+
+      - name: Semantic Compile Gate (flutter analyze)
+        id: analyze
+        if: steps.resolve.outputs.needs_build == 'true' && steps.apply_patch.outcome == 'success'
+        continue-on-error: true
+        working-directory: upstream
+        run: |
+          set +e
+          flutter analyze --no-fatal-infos --no-fatal-warnings > /tmp/analyze.log 2>&1
+          RC=$?
+          cat /tmp/analyze.log
+          exit $RC
+
+      - name: Open deduplicated conflict Issue on patch or analyze failure
+        if: steps.resolve.outputs.needs_build == 'true' && (steps.apply_patch.outcome == 'failure' || steps.analyze.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          PATCH_OUTCOME: ${{ steps.apply_patch.outcome }}
+        run: |
+          set -euo pipefail
+          gh label create "patch-conflict" --color "D93F0B" --description "Upstream release broke Aria2 patch" --force
+
+          ISSUE_TITLE="[Patch Conflict] ${TAG}"
+          EXISTING=$(gh issue list --state open --label "patch-conflict" --limit 100 --json number,title \
+            | jq -r --arg t "$ISSUE_TITLE" '.[] | select(.title == $t) | .number' | head -n 1)
+
+          if [ -n "$EXISTING" ]; then
+            echo "Conflict issue #${EXISTING} already open for ${TAG}; skipping duplicate issue."
+            exit 1
+          fi
+
+          if [ "$PATCH_OUTCOME" = "failure" ]; then
+            STAGE="3-Way Git Patch Application (\`git am --3way\`)"
+            ERR_LOG=$(tail -n 120 /tmp/patch.log)
+          else
+            STAGE="Dart Semantic Compile Gate (\`flutter analyze\`)"
+            ERR_LOG=$(tail -n 120 /tmp/analyze.log)
+          fi
+
+          TAG_ENC=$(jq -rn --arg t "$TAG" '$t | @uri')
+          cat << EOF > /tmp/issue_body.md
+          ### Automated Aria2 Patch Failure on Upstream \`${TAG}\`
+          - **Failure Stage**: ${STAGE}
+          - **Upstream Release**: https://github.com/jiangtian616/JHenTai/releases/tag/${TAG_ENC}
+          - **Failed Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          #### Diagnostic Output
+          \`\`\`text
+          ${ERR_LOG}
+          \`\`\`
+
+          #### 1-Command Local Resolution (Windows PowerShell 5.1)
+          \`\`\`powershell
+          .\scripts\update-patch.ps1 -Tag "${TAG}"
+          # Resolve listed conflicts in .upstream-cache, then run:
+          .\scripts\update-patch.ps1 -Continue
+          git add patches/0001-feat-aria2-archive-push.patch ; git commit -m "chore(patch): update aria2 patch for ${TAG}" ; git push
+          \`\`\`
+          *(Pushing \`patches/**\` automatically re-triggers CI and auto-closes this Issue upon release.)*
+          EOF
+
+          gh issue create --title "$ISSUE_TITLE" --label "patch-conflict" --body-file /tmp/issue_body.md
+          exit 1
+
+      - name: Finalize gate output
+        id: gate
+        run: |
+          if [ "${{ steps.resolve.outputs.needs_build }}" = "true" ] && \
+             [ "${{ steps.apply_patch.outcome }}" = "success" ] && \
+             [ "${{ steps.analyze.outcome }}" = "success" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  Build:
+    name: Build (${{ matrix.target }})
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Clone upstream tag & apply Aria2 patch
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git clone -c core.longpaths=true -c core.autocrlf=false https://github.com/jiangtian616/JHenTai.git upstream
+          git -C upstream checkout "refs/tags/${TAG}"
+          git -C upstream \
+            -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            am --3way "$GITHUB_WORKSPACE/patches/0001-feat-aria2-archive-push.patch"
+
+      - name: Select latest stable Xcode (iOS)
+        if: matrix.target == 'iOS'
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Android release keystore
+        if: matrix.target == 'Android'
+        working-directory: upstream
+        env:
+          ENCODED_KEYSTORE: ${{ secrets.ENCODED_KEYSTORE }}
+          KEY_PROPERTIES: ${{ secrets.KEY_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ENCODED_KEYSTORE" ] || [ -z "$KEY_PROPERTIES" ]; then
+            echo "::error::Missing ENCODED_KEYSTORE or KEY_PROPERTIES secret. Android release APKs require persistent signing."
+            exit 1
+          fi
+          printf '%s' "$ENCODED_KEYSTORE" | tr -d '[:space:]' | base64 -d > android/app/upload-keystore.jks
+          printf '%s\n' "$KEY_PROPERTIES" > android/key.properties
+
+      - name: Configure optional JH_API_SECRET_CONFIG (preserve tracked stub if unset)
+        working-directory: upstream
+        env:
+          JH_API_SECRET_CONFIG: ${{ secrets.JH_API_SECRET_CONFIG }}
+        run: |
+          if [ -n "$JH_API_SECRET_CONFIG" ]; then
+            printf '%s\n' "$JH_API_SECRET_CONFIG" > lib/src/config/jh_api_secret_config.dart
+          fi
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ needs.prepare.outputs.flutter_version }}
+          channel: ${{ needs.prepare.outputs.flutter_channel }}
+          cache: true
+
+      - name: Cache CocoaPods
+        if: matrix.pod_dir != ''
+        uses: actions/cache@v4
+        with:
+          path: upstream/${{ matrix.pod_dir }}/Pods
+          key: ${{ runner.os }}-${{ matrix.cache_pod_key }}-${{ hashFiles(format('upstream/{0}/Podfile.lock', matrix.pod_dir)) }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.cache_pod_key }}-
+
+      - name: Setup JDK (Android)
+        if: matrix.target == 'Android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: ${{ needs.prepare.outputs.java_distro }}
+          java-version: ${{ needs.prepare.outputs.java_version }}
+          cache: 'gradle'
+          cache-dependency-path: |
+            upstream/android/**/*.gradle*
+            upstream/android/**/gradle-wrapper.properties
+
+      - name: Flutter Pub Get (with 3x network retry)
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          git config --global core.longpaths true
+          for attempt in 1 2 3; do
+            if flutter pub get; then exit 0; fi
+            echo "::warning::flutter pub get attempt ${attempt}/3 failed; retrying in 10s..."
+            sleep 10
+          done
+          exit 1
+
+      - name: Resolve iOS Xcode Package Dependencies
+        if: matrix.target == 'iOS'
+        working-directory: upstream
+        run: xcodebuild -resolvePackageDependencies -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release
+
+      - name: Read upstream pubspec version & runner arch
+        id: ver
+        working-directory: upstream
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | tr -d '\r')
+          ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "arch=${ARCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APKs
+        if: matrix.target == 'Android'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          flutter build apk -t lib/src/main.dart --release --split-per-abi
+          cd build/app/outputs/apk/release
+          mv app-arm64-v8a-release.apk "JHenTai-${VER}-aria2-arm64-v8a.apk"
+          mv app-armeabi-v7a-release.apk "JHenTai-${VER}-aria2-armeabi-v7a.apk"
+          mv app-x86_64-release.apk "JHenTai-${VER}-aria2-x64.apk"
+
+      - name: Build iOS unsigned IPA
+        if: matrix.target == 'iOS'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          flutter precache --ios
+          (cd ios && pod update)
+          flutter build ios -t lib/src/main.dart --release --no-codesign
+          sh thin-payload.sh build/ios/iphoneos/*.app
+          cd build
+          mkdir -p Payload
+          mv ios/iphoneos/*.app Payload
+          zip -9 "JHenTai_${VER}_aria2.ipa" -r Payload
+
+      - name: Build macOS DMG
+        if: matrix.target == 'macOS'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          flutter precache --macos
+          (cd macos && pod update)
+          flutter build macos --release -t lib/src/main.dart
+          brew install create-dmg
+          create-dmg \
+            --volname "JHenTai-${VER}" \
+            --window-pos 200 120 \
+            --window-size 800 450 \
+            --icon-size 100 \
+            --app-drop-link 600 185 \
+            "JHenTai-${VER}-aria2.dmg" \
+            build/macos/Build/Products/Release/jhentai.app
+
+      - name: Build Windows ZIP
+        if: matrix.target == 'Windows'
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Ver = "${{ steps.ver.outputs.version }}"
+          flutter build windows -t lib/src/main.dart --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $DestDir = "build\windows\JHenTai_${Ver}"
+          $SrcDir = "build\windows\x64\runner\Release"
+          New-Item -Path $DestDir -ItemType Directory -Force | Out-Null
+          Copy-Item -Path "$SrcDir\*" -Destination $DestDir -Recurse -Force
+          if (Test-Path "windows\*.dll") {
+            Copy-Item -Filter *.dll -Path "windows\*" -Destination $DestDir -Force
+          }
+          Compress-Archive -Path $DestDir -DestinationPath "build\windows\JHenTai_${Ver}_aria2_Windows.zip" -Force
+
+      - name: Build Linux DEB (x64 & arm64)
+        if: matrix.target == 'Linux-x64-deb' || matrix.target == 'Linux-arm64-deb'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          ARCH="${{ steps.ver.outputs.arch }}"
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build libfuse2 webkit2gtk-4.1
+          flutter build linux --release -t lib/src/main.dart
+
+          PKG_DIR="JHenTai-${VER}-aria2-Linux-${ARCH}"
+          mkdir -p "build/linux/${PKG_DIR}/opt/jhentai" \
+                   "build/linux/${PKG_DIR}/usr/share/applications" \
+                   "build/linux/${PKG_DIR}/usr/share/icons/hicolor/512x512/apps"
+          cp -r "build/linux/${ARCH}/release/bundle/"* "build/linux/${PKG_DIR}/opt/jhentai"
+          cp -r linux/assets/DEBIAN "build/linux/${PKG_DIR}/"
+          chmod 0755 "build/linux/${PKG_DIR}/DEBIAN/postinst" "build/linux/${PKG_DIR}/DEBIAN/postrm"
+          cp linux/assets/top.jtmonster.jhentai.desktop "build/linux/${PKG_DIR}/usr/share/applications"
+          cp assets/icon/JHenTai_512.png "build/linux/${PKG_DIR}/usr/share/icons/hicolor/512x512/apps/top.jtmonster.jhentai.png"
+
+          sed -i "/^Version: /s/Version: .*/Version: ${VER}/" "build/linux/${PKG_DIR}/DEBIAN/control"
+          if [ "$ARCH" = "arm64" ]; then
+            sed -i "/^Architecture: /s/Architecture: .*/Architecture: arm64/" "build/linux/${PKG_DIR}/DEBIAN/control"
+          fi
+          (cd build/linux && dpkg-deb --build --root-owner-group "${PKG_DIR}")
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+
+  Publish:
+    name: Atomic Draft-First Release & Auto-Close Alert
+    needs: [prepare, Build]
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all 8 platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: /tmp/artifacts
+          merge-multiple: true
+
+      - name: Verify all 8 assets & publish atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_LATEST: ${{ needs.prepare.outputs.is_latest }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ASSETS=(/tmp/artifacts/*)
+          if [ "${#ASSETS[@]}" -ne 8 ]; then
+            echo "::error::Expected 8 release assets, found ${#ASSETS[@]}"
+            ls -la /tmp/artifacts
+            exit 1
+          fi
+          for f in "${ASSETS[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Zero-byte artifact detected: $f"
+              exit 1
+            fi
+          done
+
+          TAG_ENC=$(jq -rn --arg t "$TAG" '$t | @uri')
+          UPSTREAM_REL=$(gh api "repos/jiangtian616/JHenTai/releases/tags/${TAG_ENC}")
+          UPSTREAM_BODY=$(echo "$UPSTREAM_REL" | jq -r '.body // ""')
+          CHECKSUMS=$(cd /tmp/artifacts && sha256sum * | sed 's/^/- `/; s/  /` — /')
+
+          cat << EOF > /tmp/release_notes.md
+          > **Automated Aria2 Edition** built from upstream [jiangtian616/JHenTai \`${TAG}\`](https://github.com/jiangtian616/JHenTai/releases/tag/${TAG_ENC}) + \`patches/0001-feat-aria2-archive-push.patch\` (\`${GITHUB_SHA::7}\`).
+          > **Android Coexistence & Upgrade Note**: Package ID \`top.jtmonster.jhentai.aria2\` (\`JHenTai Aria2\`) installs side-by-side with official JHenTai and is signed with a persistent release key for seamless in-place upgrades.
+
+          ### Upstream Changelog (\`${TAG}\`)
+          ${UPSTREAM_BODY}
+
+          <details><summary>SHA-256 Checksums (8 assets)</summary>
+
+          ${CHECKSUMS}
+          </details>
+          EOF
+
+          ALL_RELS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | jq -s 'add // []')
+
+          # Purge any leftover orphan draft(s) for ${TAG} from interrupted prior runs
+          DRAFT_IDS=$(echo "$ALL_RELS" | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft == true) | .id')
+          for DID in $DRAFT_IDS; do
+            echo "Deleting orphaned draft release ID ${DID} for ${TAG}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${DID}"
+          done
+
+          PUB_ID=$(echo "$ALL_RELS" | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag and .draft == false) | .id' | head -n 1)
+          MAKE_LATEST="false"
+          if [ "$IS_LATEST" = "true" ] && [ "$IS_PRERELEASE" != "true" ]; then
+            MAKE_LATEST="true"
+          fi
+
+          if [ -n "$PUB_ID" ]; then
+            # force_rebuild path: advance git tag ref to current commit, upload 8 fresh assets, prune stale assets, update metadata
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG_ENC}" -f sha="${GITHUB_SHA}" -F force=true \
+              || gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}"
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+
+            FRESH_JSON=$(printf '%s\n' "${ASSETS[@]}" | xargs -n1 basename | jq -R . | jq -s .)
+            STALE_IDS=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${PUB_ID}/assets?per_page=100" \
+              | jq -r --argjson keep "$FRESH_JSON" '.[] | select((.name as $n | $keep | index($n)) == null) | .id')
+            for AID in $STALE_IDS; do
+              echo "Pruning stale asset ID ${AID} from release ${TAG}"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${AID}"
+            done
+
+            gh release edit "$TAG" \
+              --title "${TAG} (Aria2)" \
+              --notes-file /tmp/release_notes.md \
+              --target "${GITHUB_SHA}" \
+              "--prerelease=${IS_PRERELEASE}" \
+              "--latest=${MAKE_LATEST}"
+          else
+            # Normal path: create as draft, verify all 8 uploaded assets, then flip draft=false atomically by release ID
+            PRE_ARGS=()
+            if [ "$IS_PRERELEASE" = "true" ]; then PRE_ARGS=(--prerelease); fi
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG} (Aria2)" \
+              --notes-file /tmp/release_notes.md \
+              --draft "${PRE_ARGS[@]}"
+
+            VERIFY_REL=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -s 'add // []' \
+              | jq --arg tag "$TAG" '[.[] | select(.tag_name == $tag and .draft == true)][0]')
+            DRAFT_REL_ID=$(echo "$VERIFY_REL" | jq -r '.id')
+            UP_CNT=$(echo "$VERIFY_REL" | jq '[.assets[] | select(.state == "uploaded" and .size > 0)] | length')
+            if [ -z "$DRAFT_REL_ID" ] || [ "$DRAFT_REL_ID" = "null" ] || [ "$UP_CNT" -ne 8 ]; then
+              echo "::error::Draft release upload verification failed (uploaded=${UP_CNT}/8); keeping as draft."
+              exit 1
+            fi
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_REL_ID}" \
+              -F draft=false \
+              -F prerelease="${IS_PRERELEASE}" \
+              -f make_latest="${MAKE_LATEST}" > /dev/null
+          fi
+
+          # Auto-close any open [Patch Conflict] Issue for exact ${TAG}
+          OPEN_ISSUES=$(gh issue list --state open --label "patch-conflict" --limit 100 --json number,title \
+            | jq -r --arg t "[Patch Conflict] ${TAG}" '.[] | select(.title == $t) | .number')
+          for NUM in $OPEN_ISSUES; do
+            gh issue close "$NUM" --comment "Resolved and published in [${TAG} (Aria2)](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG_ENC})."
+          done

@@ -1,0 +1,6 @@
+/.upstream-cache/
+/keystore-backup/
+*.jks
+key.properties
+*.bak
+*.tmp

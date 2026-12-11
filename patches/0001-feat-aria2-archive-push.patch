@@ -1,0 +1,1080 @@
+From 985fc336efb34f8b9355eff9fb755773e8f9a0c0 Mon Sep 17 00:00:00 2001
+From: WenHe233 <WenHe233@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:54:20 +0800
+Subject: [PATCH] feat: aria2 archive push
+
+---
+ android/app/build.gradle                      |   2 +-
+ android/app/src/main/AndroidManifest.xml      |   4 +-
+ lib/src/l18n/en_US.dart                       |  28 +++
+ lib/src/l18n/zh_CN.dart                       |  28 +++
+ lib/src/pages/details/details_page_logic.dart |  52 ++--
+ .../archive_download_page_logic_mixin.dart    |   6 +
+ .../download/aria2/aria2_settings_page.dart   | 232 ++++++++++++++++++
+ .../download/setting_download_page.dart       |  18 ++
+ lib/src/routes/routes.dart                    |   8 +
+ lib/src/service/archive_download_service.dart | 189 ++++++++++++++
+ lib/src/service/aria2_service.dart            | 132 ++++++++++
+ lib/src/setting/download_setting.dart         |  63 +++++
+ lib/src/widget/eh_archive_dialog.dart         |  30 ++-
+ 13 files changed, 765 insertions(+), 27 deletions(-)
+ create mode 100644 lib/src/pages/setting/download/aria2/aria2_settings_page.dart
+ create mode 100644 lib/src/service/aria2_service.dart
+
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index e6448ebf46733c08e75d8de65e9f09c728c1f005..1fa4eb3a8199523163a20260aea0aab505bce0ad 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -46,7 +46,7 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId "top.jtmonster.jhentai"
++        applicationId "top.jtmonster.jhentai.aria2"
+         minSdkVersion 24
+         targetSdkVersion 36
+         versionCode flutterVersionCode.toInteger()
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 7335e94c7538f035063da427a95bbfd103bf9d65..66a0aa527194caf04b68a701f4efaaefabf07861 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -1,7 +1,7 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+           xmlns:tools="http://schemas.android.com/tools" package="top.jtmonster.jhentai">
+     <application
+-            android:label="JHenTai"
++            android:label="JHenTai Aria2"
+             android:name="${applicationName}"
+             android:requestLegacyExternalStorage="true"
+             android:icon="@mipmap/launcher_icon">
+@@ -64,7 +64,7 @@
+ 
+         <provider
+                 android:name="androidx.core.content.FileProvider"
+-                android:authorities="top.jtmonster.jhentai.provider"
++                android:authorities="${applicationId}.provider"
+                 android:exported="false"
+                 android:grantUriPermissions="true">
+             <meta-data
+diff --git a/lib/src/l18n/en_US.dart b/lib/src/l18n/en_US.dart
+index 4350401e7c7479087f0b52ae0163aa6f91a69a0d..b8c1b34f5ba51ce95153e24a9d7436e64f4bd0e0 100644
+--- a/lib/src/l18n/en_US.dart
++++ b/lib/src/l18n/en_US.dart
+@@ -796,6 +796,34 @@ class en_US {
+       'brokenExtraScanPathHint': 'Seems your default local gallery path is broken, local gallery may be not recognized',
+       'useJH2UpdateGallery': 'Use JH server to accelerate gallery updates',
+ 
++      /// aria2 settings
++      'enableAria2Push': 'Enable Push Archive to aria2',
++      'enableAria2PushHint': 'Push archive link to aria2 instead of downloading in app',
++      'aria2Settings': 'aria2 Settings',
++      'aria2RpcUrl': 'RPC URL',
++      'aria2RpcUrlHint': 'http://127.0.0.1:6800/jsonrpc',
++      'aria2Secret': 'RPC Secret',
++      'aria2DownloadDir': 'aria2 Download Directory',
++      'aria2DownloadDirHint': 'Optional, use aria2 default when empty',
++      'aria2FilenameTemplate': 'Filename Template',
++      'aria2FilenameTemplateHint': 'ArchiveV2 - {gid} - {title}.zip',
++      'aria2FilenameTemplateHelp': 'Filename template help',
++      'aria2FilenameTemplateOptionGid': '{gid}: Gallery ID',
++      'aria2FilenameTemplateOptionTitle': '{title}: Title',
++      'aria2FilenameTemplateOptionUploader': '{uploader}: Uploader',
++      'aria2FilenameTemplateOptionCategory': '{category}: Category',
++      'aria2FilenameTemplateExample': 'Example: ArchiveV2 - {gid} - {title}.zip',
++      'aria2DefaultPushSelected': 'Default Select Push to aria2',
++      'aria2DefaultPushSelectedHint': 'Pre-select "Push Archive to aria2" in archive dialog',
++      'aria2ConnectTimeout': 'RPC Timeout',
++      'testConnection': 'Test Connection',
++      'aria2ConnectionSucceeded': 'aria2 connection succeeded',
++      'aria2ConnectionFailed': 'aria2 connection failed',
++      'pushArchiveToAria2': 'Push Archive to aria2',
++      'aria2PushSuccess': 'Pushed to aria2: %s',
++      'aria2PushFailed': 'Push to aria2 failed',
++      'aria2NotConfiguredHint': 'Please enable and configure aria2 in Download Settings',
++
+       /// archive bot settings
+       'archiveBotSettings': 'Archive Bot Settings',
+       'archiveBotSettingsHint': 'Use archive bot to get archive links for free',
+diff --git a/lib/src/l18n/zh_CN.dart b/lib/src/l18n/zh_CN.dart
+index 57c4f1468ed9d4fa65d78bc4b7ca9474ce6af42e..9c2b07d2c3edd1fcb72fabd2b6b4396d889d90c9 100644
+--- a/lib/src/l18n/zh_CN.dart
++++ b/lib/src/l18n/zh_CN.dart
+@@ -801,6 +801,34 @@ favnote：匹配收藏备注
+       'brokenExtraScanPathHint': '似乎你的默认本地画廊路径已经损坏，本地画廊可能无法被识别',
+       'useJH2UpdateGallery': '使用JH服务器加速画廊更新',
+ 
++      /// aria2 settings
++      'enableAria2Push': '启用推送归档至aria2',
++      'enableAria2PushHint': '将归档下载链接推送到aria2，不在应用内下载',
++      'aria2Settings': 'aria2设置',
++      'aria2RpcUrl': 'RPC地址',
++      'aria2RpcUrlHint': 'http://127.0.0.1:6800/jsonrpc',
++      'aria2Secret': 'RPC密钥',
++      'aria2DownloadDir': 'aria2下载目录',
++      'aria2DownloadDirHint': '可选，留空则使用aria2默认目录',
++      'aria2FilenameTemplate': '文件名模板',
++      'aria2FilenameTemplateHint': 'ArchiveV2 - {gid} - {title}.zip',
++      'aria2FilenameTemplateHelp': '文件名模板说明',
++      'aria2FilenameTemplateOptionGid': '{gid}：画廊ID',
++      'aria2FilenameTemplateOptionTitle': '{title}：标题',
++      'aria2FilenameTemplateOptionUploader': '{uploader}：上传者',
++      'aria2FilenameTemplateOptionCategory': '{category}：分类',
++      'aria2FilenameTemplateExample': '示例：ArchiveV2 - {gid} - {title}.zip',
++      'aria2DefaultPushSelected': '默认选中推送至aria2',
++      'aria2DefaultPushSelectedHint': '在归档弹窗中默认勾选“推送归档至aria2”',
++      'aria2ConnectTimeout': 'RPC超时',
++      'testConnection': '测试连接',
++      'aria2ConnectionSucceeded': 'aria2连接成功',
++      'aria2ConnectionFailed': 'aria2连接失败',
++      'pushArchiveToAria2': '推送归档至aria2',
++      'aria2PushSuccess': '已推送到aria2：%s',
++      'aria2PushFailed': '推送到aria2失败',
++      'aria2NotConfiguredHint': '请先在下载设置中启用并配置aria2',
++
+       /// archive bot settings
+       'archiveBotSettings': '归档机器人设置',
+       'archiveBotSettingsHint': '使用归档机器人免费获取归档链接',
+diff --git a/lib/src/pages/details/details_page_logic.dart b/lib/src/pages/details/details_page_logic.dart
+index e7d727e7a45256527ff3826bb7d70d9be65a0368..c1dc62cfa3a0c6cd24aa3902f5bd365ac9b5b307 100644
+--- a/lib/src/pages/details/details_page_logic.dart
++++ b/lib/src/pages/details/details_page_logic.dart
+@@ -645,7 +645,7 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
+         return;
+       }
+ 
+-      ({bool useBot, bool isOriginal, int size, String group})? result = await Get.dialog(
++      ({bool useBot, bool isOriginal, int size, String group, bool pushToAria2})? result = await Get.dialog(
+         EHArchiveDialog(
+           title: 'chooseArchive'.tr,
+           gid: state.galleryDetails!.galleryUrl.gid,
+@@ -659,27 +659,11 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
+         return;
+       }
+ 
+-      ArchiveDownloadedData archive = ArchiveDownloadedData(
+-        gid: state.galleryDetails!.galleryUrl.gid,
+-        token: state.galleryDetails!.galleryUrl.token,
+-        title: mainTitleText,
+-        category: state.galleryDetails!.category,
+-        pageCount: state.galleryDetails!.pageCount,
+-        galleryUrl: state.galleryDetails!.galleryUrl.url,
+-        uploader: state.galleryDetails!.uploader,
+-        size: result.size,
+-        coverUrl: state.galleryDetails!.cover.url,
+-        publishTime: state.galleryDetails!.publishTime,
+-        archiveStatusCode: ArchiveStatus.unlocking.code,
+-        archivePageUrl: state.galleryDetails!.archivePageUrl,
+-        isOriginal: result.isOriginal,
+-        insertTime: DateTime.now().toString(),
+-        sortOrder: 0,
+-        groupName: result.group,
+-        tags: state.galleryDetails != null ? tagMap2TagString(state.galleryDetails!.tags) : tagMap2TagString(state.gallery!.tags),
+-        tagRefreshTime: DateTime.now().toString(),
+-        parseSource: result.useBot ? ArchiveParseSource.bot.code : ArchiveParseSource.official.code,
+-      );
++      ArchiveDownloadedData archive = _buildArchiveTaskFromDialogResult(result);
++      if (downloadSetting.enableAria2Push.value && result.pushToAria2) {
++        await archiveDownloadService.pushArchiveToAria2(archive);
++        return;
++      }
+       archiveDownloadService.downloadArchive(archive);
+ 
+       updateGlobalGalleryStatus();
+@@ -733,6 +717,30 @@ class DetailsPageLogic extends GetxController with LoginRequiredMixin, Scroll2To
+     }
+   }
+ 
++  ArchiveDownloadedData _buildArchiveTaskFromDialogResult(({bool useBot, bool isOriginal, int size, String group, bool pushToAria2}) result) {
++    return ArchiveDownloadedData(
++      gid: state.galleryDetails!.galleryUrl.gid,
++      token: state.galleryDetails!.galleryUrl.token,
++      title: mainTitleText,
++      category: state.galleryDetails!.category,
++      pageCount: state.galleryDetails!.pageCount,
++      galleryUrl: state.galleryDetails!.galleryUrl.url,
++      uploader: state.galleryDetails!.uploader,
++      size: result.size,
++      coverUrl: state.galleryDetails!.cover.url,
++      publishTime: state.galleryDetails!.publishTime,
++      archiveStatusCode: ArchiveStatus.unlocking.code,
++      archivePageUrl: state.galleryDetails!.archivePageUrl,
++      isOriginal: result.isOriginal,
++      insertTime: DateTime.now().toString(),
++      sortOrder: 0,
++      groupName: result.group,
++      tags: state.galleryDetails != null ? tagMap2TagString(state.galleryDetails!.tags) : tagMap2TagString(state.gallery!.tags),
++      tagRefreshTime: DateTime.now().toString(),
++      parseSource: result.useBot ? ArchiveParseSource.bot.code : ArchiveParseSource.official.code,
++    );
++  }
++
+   Future<void> handleTapHH() async {
+     if (!userSetting.hasLoggedIn()) {
+       showLoginToast();
+diff --git a/lib/src/pages/download/mixin/archive/archive_download_page_logic_mixin.dart b/lib/src/pages/download/mixin/archive/archive_download_page_logic_mixin.dart
+index d9672dcad5a36ec36d64ff1755585dee4db4c190..23e31b86706ccd4081b887a9cc31687f6b511da0 100644
+--- a/lib/src/pages/download/mixin/archive/archive_download_page_logic_mixin.dart
++++ b/lib/src/pages/download/mixin/archive/archive_download_page_logic_mixin.dart
+@@ -5,6 +5,7 @@ import 'package:jhentai/src/extension/get_logic_extension.dart';
+ import 'package:jhentai/src/mixin/scroll_to_top_logic_mixin.dart';
+ import 'package:jhentai/src/mixin/update_global_gallery_status_logic_mixin.dart';
+ import 'package:jhentai/src/setting/archive_bot_setting.dart';
++import 'package:jhentai/src/setting/download_setting.dart';
+ import 'package:jhentai/src/widget/eh_archive_parse_source_select_dialog.dart';
+ 
+ import '../../../../database/database.dart';
+@@ -226,6 +227,11 @@ mixin ArchiveDownloadPageLogicMixin on GetxController
+             text: 'changeParseSource2Bot'.tr,
+             onTap: () => changeParseSource(archive.gid, ArchiveParseSource.bot),
+           ),
++        if (downloadSetting.enableAria2Push.value)
++          EHContextMenuAction(
++            text: 'pushArchiveToAria2'.tr,
++            onTap: () => archiveDownloadService.pushArchiveToAria2(archive),
++          ),
+         EHContextMenuAction(
+           text: 'changeGroup'.tr,
+           onTap: () => handleChangeArchiveGroup(archive),
+diff --git a/lib/src/pages/setting/download/aria2/aria2_settings_page.dart b/lib/src/pages/setting/download/aria2/aria2_settings_page.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6344a12a414ea113fc14e06fe50af54ce4ad804
+--- /dev/null
++++ b/lib/src/pages/setting/download/aria2/aria2_settings_page.dart
+@@ -0,0 +1,232 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/cupertino.dart';
++import 'package:flutter/material.dart';
++import 'package:get/get.dart';
++import 'package:jhentai/src/extension/widget_extension.dart';
++import 'package:jhentai/src/service/aria2_service.dart';
++import 'package:jhentai/src/setting/download_setting.dart';
++import 'package:jhentai/src/utils/snack_util.dart';
++import 'package:jhentai/src/utils/toast_util.dart';
++import 'package:jhentai/src/widget/loading_state_indicator.dart';
++import 'package:throttling/throttling.dart';
++
++class Aria2SettingsPage extends StatefulWidget {
++  const Aria2SettingsPage({Key? key}) : super(key: key);
++
++  @override
++  State<Aria2SettingsPage> createState() => _Aria2SettingsPageState();
++}
++
++class _Aria2SettingsPageState extends State<Aria2SettingsPage> {
++  late final TextEditingController rpcUrlController;
++  late final TextEditingController secretController;
++  late final TextEditingController dirController;
++  late final TextEditingController filenameTemplateController;
++
++  bool enableAria2Push = downloadSetting.enableAria2Push.value;
++  int timeout = downloadSetting.aria2ConnectTimeout.value;
++  bool defaultPushSelected = downloadSetting.aria2DefaultPushSelected.value;
++  bool obscureSecret = true;
++  LoadingState testConnectionState = LoadingState.idle;
++  late final Debouncing saveDebouncing;
++
++  @override
++  void initState() {
++    super.initState();
++    rpcUrlController = TextEditingController(text: downloadSetting.aria2RpcUrl.value);
++    secretController = TextEditingController(text: downloadSetting.aria2Secret.value);
++    dirController = TextEditingController(text: downloadSetting.aria2DownloadDir.value);
++    filenameTemplateController = TextEditingController(text: downloadSetting.aria2FilenameTemplate.value);
++    saveDebouncing = Debouncing(duration: const Duration(milliseconds: 400));
++  }
++
++  @override
++  void dispose() {
++    rpcUrlController.dispose();
++    secretController.dispose();
++    dirController.dispose();
++    filenameTemplateController.dispose();
++    saveDebouncing.close();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return Scaffold(
++      appBar: AppBar(
++        centerTitle: true,
++        title: Text('aria2Settings'.tr),
++      ),
++      body: ListView(
++        padding: const EdgeInsets.all(16),
++        children: [
++          SwitchListTile(
++            contentPadding: EdgeInsets.zero,
++            title: Text('enableAria2Push'.tr),
++            subtitle: Text('enableAria2PushHint'.tr),
++            value: enableAria2Push,
++            onChanged: (value) async {
++              setState(() => enableAria2Push = value);
++              await downloadSetting.saveEnableAria2Push(value);
++            },
++          ),
++          SwitchListTile(
++            contentPadding: EdgeInsets.zero,
++            title: Text('aria2DefaultPushSelected'.tr),
++            subtitle: Text('aria2DefaultPushSelectedHint'.tr),
++            value: enableAria2Push && defaultPushSelected,
++            onChanged: !enableAria2Push
++                ? null
++                : (value) async {
++                    setState(() => defaultPushSelected = value);
++                    await downloadSetting.saveAria2DefaultPushSelected(value);
++                  },
++          ),
++          TextField(
++            controller: rpcUrlController,
++            onChanged: (value) => saveDebouncing.debounce(() => downloadSetting.saveAria2RpcUrl(value.trim())),
++            decoration: InputDecoration(
++              labelText: 'aria2RpcUrl'.tr,
++              hintText: 'aria2RpcUrlHint'.tr,
++              border: const OutlineInputBorder(),
++            ),
++          ),
++          const SizedBox(height: 12),
++          TextField(
++            controller: secretController,
++            obscureText: obscureSecret,
++            onChanged: (value) => saveDebouncing.debounce(() => downloadSetting.saveAria2Secret(value.trim())),
++            decoration: InputDecoration(
++              labelText: 'aria2Secret'.tr,
++              border: const OutlineInputBorder(),
++              suffixIcon: IconButton(
++                onPressed: () => setState(() => obscureSecret = !obscureSecret),
++                icon: Icon(obscureSecret ? Icons.visibility_off : Icons.visibility),
++              ),
++            ),
++          ),
++          const SizedBox(height: 12),
++          TextField(
++            controller: dirController,
++            onChanged: (value) => saveDebouncing.debounce(() => downloadSetting.saveAria2DownloadDir(value.trim())),
++            decoration: InputDecoration(
++              labelText: 'aria2DownloadDir'.tr,
++              hintText: 'aria2DownloadDirHint'.tr,
++              border: const OutlineInputBorder(),
++            ),
++          ),
++          const SizedBox(height: 12),
++          TextField(
++            controller: filenameTemplateController,
++            onChanged: (value) => saveDebouncing.debounce(() => downloadSetting.saveAria2FilenameTemplate(value.trim())),
++            decoration: InputDecoration(
++              labelText: 'aria2FilenameTemplate'.tr,
++              hintText: 'aria2FilenameTemplateHint'.tr,
++              border: const OutlineInputBorder(),
++              suffixIcon: IconButton(
++                onPressed: _showAria2FilenameTemplateHelp,
++                icon: const Icon(Icons.help_outline),
++                tooltip: 'aria2FilenameTemplateHelp'.tr,
++              ),
++            ),
++          ),
++          const SizedBox(height: 12),
++          DropdownButtonFormField<int>(
++            value: timeout,
++            decoration: InputDecoration(
++              labelText: 'aria2ConnectTimeout'.tr,
++              border: const OutlineInputBorder(),
++            ),
++            items: const [
++              DropdownMenuItem(value: 3000, child: Text('3000ms')),
++              DropdownMenuItem(value: 5000, child: Text('5000ms')),
++              DropdownMenuItem(value: 8000, child: Text('8000ms')),
++              DropdownMenuItem(value: 12000, child: Text('12000ms')),
++              DropdownMenuItem(value: 20000, child: Text('20000ms')),
++            ],
++            onChanged: (value) {
++              if (value != null) {
++                setState(() => timeout = value);
++                downloadSetting.saveAria2ConnectTimeout(value);
++              }
++            },
++          ),
++          const SizedBox(height: 12),
++          ListTile(
++            contentPadding: EdgeInsets.zero,
++            title: Text('testConnection'.tr),
++            trailing: _buildTestConnectionTrailing(),
++            onTap: _testConnection,
++          ),
++        ],
++      ).withListTileTheme(context),
++    );
++  }
++
++  Future<void> _testConnection() async {
++    if (testConnectionState == LoadingState.loading) {
++      return;
++    }
++
++    setState(() => testConnectionState = LoadingState.loading);
++    await downloadSetting.saveAria2RpcUrl(rpcUrlController.text.trim());
++    await downloadSetting.saveAria2Secret(secretController.text.trim());
++    await downloadSetting.saveAria2ConnectTimeout(timeout);
++
++    try {
++      await aria2Service.testConnection();
++      if (!mounted) {
++        return;
++      }
++      setState(() => testConnectionState = LoadingState.success);
++      toast('aria2ConnectionSucceeded'.tr, isCenter: false);
++    } on DioException catch (e) {
++      if (!mounted) {
++        return;
++      }
++      setState(() => testConnectionState = LoadingState.error);
++      snack('aria2ConnectionFailed'.tr, e.message ?? e.toString(), isShort: true);
++    } catch (e) {
++      if (!mounted) {
++        return;
++      }
++      setState(() => testConnectionState = LoadingState.error);
++      snack('aria2ConnectionFailed'.tr, e.toString(), isShort: true);
++    }
++  }
++
++  Widget _buildTestConnectionTrailing() {
++    if (testConnectionState == LoadingState.loading) {
++      return const CupertinoActivityIndicator();
++    }
++    if (testConnectionState == LoadingState.success) {
++      return const Icon(Icons.check_circle_outline);
++    }
++    if (testConnectionState == LoadingState.error) {
++      return const Icon(Icons.error_outline);
++    }
++    return const Icon(Icons.keyboard_arrow_right);
++  }
++
++  Future<void> _showAria2FilenameTemplateHelp() async {
++    await showDialog(
++      context: context,
++      builder: (_) => AlertDialog(
++        title: Text('aria2FilenameTemplateHelp'.tr),
++        content: Text(
++          '${'aria2FilenameTemplateOptionGid'.tr}\n'
++          '${'aria2FilenameTemplateOptionTitle'.tr}\n'
++          '${'aria2FilenameTemplateOptionUploader'.tr}\n'
++          '${'aria2FilenameTemplateOptionCategory'.tr}\n\n'
++          '${'aria2FilenameTemplateExample'.tr}',
++        ),
++        actions: [
++          TextButton(
++            onPressed: () => Navigator.of(context).pop(),
++            child: Text('ok'.tr),
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/lib/src/pages/setting/download/setting_download_page.dart b/lib/src/pages/setting/download/setting_download_page.dart
+index f2ffc8089540fd53de6c4ae6b73414af5f9ba90a..5f88c3a3db99e2d782de7722257baa20388fbd4e 100644
+--- a/lib/src/pages/setting/download/setting_download_page.dart
++++ b/lib/src/pages/setting/download/setting_download_page.dart
+@@ -62,6 +62,7 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
+               _buildPrioritizeRecentGalleryGroups(),
+               _buildDefaultArchiveGroup(context),
+               _buildArchiveBotSettings(),
++              _buildAria2Setting(),
+               _buildDownloadConcurrency(),
+               _buildSpeedLimit(context),
+               _buildDownloadAllGalleriesOfSamePriority(),
+@@ -216,6 +217,23 @@ class _SettingDownloadPageState extends State<SettingDownloadPage> {
+     );
+   }
+ 
++  Widget _buildAria2Setting() {
++    String rpcUrl = downloadSetting.aria2RpcUrl.value.trim().isEmpty ? 'aria2RpcUrlHint'.tr : downloadSetting.aria2RpcUrl.value;
++    String downloadDir = downloadSetting.aria2DownloadDir.value.trim().isEmpty ? 'default'.tr : downloadSetting.aria2DownloadDir.value;
++    String filenameTemplate = downloadSetting.aria2FilenameTemplate.value.trim().isEmpty ? 'aria2FilenameTemplateHint'.tr : downloadSetting.aria2FilenameTemplate.value;
++
++    return ListTile(
++      title: Text('aria2Settings'.tr),
++      subtitle: Text(
++        '${'aria2RpcUrl'.tr}: ${rpcUrl.breakWord}\n'
++        '${'aria2DownloadDir'.tr}: ${downloadDir.breakWord}\n'
++        '${'aria2FilenameTemplate'.tr}: ${filenameTemplate.breakWord}',
++      ),
++      trailing: const Icon(Icons.keyboard_arrow_right),
++      onTap: () => toRoute(Routes.aria2Settings),
++    );
++  }
++
+   Widget _buildSpeedLimit(BuildContext context) {
+     return ListTile(
+       title: Text('speedLimit'.tr),
+diff --git a/lib/src/routes/routes.dart b/lib/src/routes/routes.dart
+index 5b1413274695b24a7d8ef39326a89c780d9b0718..4db7509c36dc5fca1d5b926cfc26d040d2a1811c 100644
+--- a/lib/src/routes/routes.dart
++++ b/lib/src/routes/routes.dart
+@@ -52,6 +52,7 @@ import '../pages/setting/account/setting_account_page.dart';
+ import '../pages/setting/advanced/loglist/log/log_page.dart';
+ import '../pages/setting/advanced/loglist/log_list_page.dart';
+ import '../pages/setting/advanced/super_resolution/setting_super_resolution_page.dart';
++import '../pages/setting/download/aria2/aria2_settings_page.dart';
+ import '../pages/setting/download/archive_bot/archive_bot_settings_page.dart';
+ import '../pages/setting/preference/block_rule/add_block_rule/configure_blocking_rule_page.dart';
+ import '../pages/setting/style/page_list_style/setting_page_list_style_page.dart';
+@@ -125,6 +126,7 @@ class Routes {
+ 
+   static const String extraGalleryScanPath = "/setting_download/extraGalleryScanPath";
+   static const String archiveBotSettings = '/setting/download/archive_bot';
++  static const String aria2Settings = '/setting/download/aria2';
+ 
+   static const String superResolution = "/setting_advanced/superResolution";
+   static const String logList = "/setting_advanced/logList";
+@@ -420,6 +422,12 @@ class Routes {
+       transition: defaultTransition,
+       offAllBefore: false,
+     ),
++    EHPage(
++      name: aria2Settings,
++      page: () => const Aria2SettingsPage().withEscOrFifthButton2BackRightRoute(),
++      transition: defaultTransition,
++      offAllBefore: false,
++    ),
+     EHPage(
+       name: superResolution,
+       page: () => const SettingSuperResolutionPage().withEscOrFifthButton2BackRightRoute(),
+diff --git a/lib/src/service/archive_download_service.dart b/lib/src/service/archive_download_service.dart
+index 528bdfbe629a430cdc969ec489021b19463743c0..4ba51187e20ad6a1982d1868384f73a69143ba2c 100644
+--- a/lib/src/service/archive_download_service.dart
++++ b/lib/src/service/archive_download_service.dart
+@@ -43,6 +43,8 @@ import '../pages/download/grid/mixin/grid_download_page_service_mixin.dart';
+ import '../utils/archive_util.dart';
+ import '../utils/file_util.dart';
+ import '../utils/snack_util.dart';
++import '../utils/toast_util.dart';
++import 'aria2_service.dart';
+ import 'gallery_download/download_path_resolver.dart';
+ import 'gallery_download/gallery_download_service.dart';
+ import 'jh_service.dart';
+@@ -55,6 +57,8 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
+   static const String archiveSpeedComputerId = 'archiveSpeedComputerId';
+ 
+   static const int _maxRetryTimes = 3;
++  static const int _maxAria2ResolvePollingTimes = 12;
++  static const Duration _aria2ResolvePollingInterval = Duration(milliseconds: 1000);
+   static const String metadataFileName = 'ametadata';
+   static const int _maxIsolateCountsTotal = 10;
+ 
+@@ -362,6 +366,167 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
+     update(['$archiveStatusId::$gid']);
+   }
+ 
++  Future<void> pushArchiveToAria2(ArchiveDownloadedData archive, {bool reParse = false}) async {
++    if (!aria2Service.isReady) {
++      snack('aria2PushFailed'.tr, 'aria2NotConfiguredHint'.tr);
++      return;
++    }
++
++    String? resolvedDownloadUrl;
++
++    ArchiveDownloadInfo? archiveDownloadInfo = archiveDownloadInfos[archive.gid];
++    if (!reParse && archiveDownloadInfo?.downloadUrl != null) {
++      resolvedDownloadUrl = archiveDownloadInfo!.downloadUrl;
++    } else {
++      String? result = await _resolveArchiveDownloadUrlForAria2(archive, reParse: reParse);
++      if (result == null) {
++        return;
++      }
++      resolvedDownloadUrl = result;
++    }
++
++    if (resolvedDownloadUrl == null) {
++      snack('aria2PushFailed'.tr, 'archiveError'.tr);
++      return;
++    }
++
++    try {
++      await aria2Service.addUri(
++        uri: resolvedDownloadUrl,
++        out: _buildAria2OutName(archive),
++        dir: downloadSetting.aria2DownloadDir.value.trim(),
++      );
++      toast('aria2PushSuccess'.trArgs([archive.title]), isCenter: false);
++    } on DioException catch (e) {
++      snack('aria2PushFailed'.tr, e.message ?? e.toString(), isShort: true);
++    } catch (e) {
++      snack('aria2PushFailed'.tr, e.toString(), isShort: true);
++    }
++  }
++
++  Future<String?> _resolveArchiveDownloadUrlForAria2(
++    ArchiveDownloadedData archive, {
++    bool reParse = false,
++  }) async {
++    CancelToken? cancelToken = archiveDownloadInfos[archive.gid]?.cancelToken;
++
++    try {
++      if (archive.parseSource == ArchiveParseSource.official.code) {
++        String? downloadPageUrl = archiveDownloadInfos[archive.gid]?.downloadPageUrl;
++        if (downloadPageUrl == null || downloadPageUrl.isEmpty) {
++          downloadPageUrl = await _resolveOfficialDownloadPageUrl(archive);
++        }
++        if (downloadPageUrl == null) {
++          return null;
++        }
++
++        String downloadPath = await retry(
++          () => ehRequest.get(
++            url: downloadPageUrl!,
++            cancelToken: cancelToken,
++            parser: EHSpiderParser.downloadArchivePage2DownloadUrl,
++          ),
++          retryIf: (e) => e is DioException && e.type != DioExceptionType.cancel,
++          maxAttempts: _maxRetryTimes,
++        );
++
++        Uri uri = Uri.parse(downloadPath);
++        Map<String, String> queryParameters = Map.from(uri.queryParameters);
++        queryParameters.remove('autostart');
++        queryParameters.putIfAbsent('start', () => '1');
++        String normalizedPath = uri.replace(queryParameters: queryParameters).toString();
++
++        return 'https://${Uri.parse(downloadPageUrl).host}$normalizedPath';
++      }
++
++      if (!archiveBotSetting.isReady) {
++        snack('aria2PushFailed'.tr, 'pauseDownloadByInvalidArchiveBotKey'.tr);
++        return null;
++      }
++
++      ArchiveBotResponse response = await retry(
++        () => archiveBotRequest.requestResolve(
++          botType: archiveBotSetting.botType.value,
++          apiAddress: archiveBotSetting.apiAddress.value!,
++          apiKey: archiveBotSetting.apiKey.value!,
++          gid: archive.gid,
++          token: archive.token,
++          reParse: reParse,
++          cancelToken: cancelToken,
++        ),
++        retryIf: (e) => e is DioException && e.type != DioExceptionType.cancel,
++        maxAttempts: _maxRetryTimes,
++      );
++
++      if (!response.isSuccess) {
++        snack('aria2PushFailed'.tr, response.errorMessage, isShort: true);
++        return null;
++      }
++
++      ArchiveResolveVO archiveResolveVO = archiveBotSetting.botType.value.parseResolve(response.data);
++      Uri uri = Uri.parse(archiveResolveVO.url);
++      Map<String, String> queryParameters = Map.from(uri.queryParameters);
++      queryParameters.remove('autostart');
++      queryParameters.putIfAbsent('start', () => '1');
++      Uri replacedUri = uri.replace(queryParameters: queryParameters);
++
++      if (!archive.isOriginal) {
++        List<String> segments = List.of(replacedUri.pathSegments);
++        if (segments.isNotEmpty && segments.last == '2') {
++          segments[segments.length - 1] = '3';
++          replacedUri = replacedUri.replace(pathSegments: segments);
++        } else {
++          log.warning('Bot returned archive url without trailing /2 segment, fallback to original: $replacedUri');
++        }
++      }
++
++      return replacedUri.toString();
++    } on DioException catch (e) {
++      if (e.type == DioExceptionType.cancel) {
++        return null;
++      }
++      snack('aria2PushFailed'.tr, e.error?.toString() ?? e.message ?? e.toString(), isShort: true);
++      return null;
++    } on EHSiteException catch (e) {
++      snack('aria2PushFailed'.tr, e.message, isShort: true);
++      return null;
++    } catch (e) {
++      snack('aria2PushFailed'.tr, e.toString(), isShort: true);
++      return null;
++    }
++  }
++
++  Future<String?> _resolveOfficialDownloadPageUrl(ArchiveDownloadedData archive) async {
++    CancelToken? cancelToken = archiveDownloadInfos[archive.gid]?.cancelToken;
++
++    for (int i = 0; i < _maxAria2ResolvePollingTimes; i++) {
++      ArchiveUnlockResult result = await retry(
++        () => ehRequest.requestUnlockArchive(
++          url: archive.archivePageUrl.replaceFirst('--', '-'),
++          isOriginal: archive.isOriginal,
++          cancelToken: cancelToken,
++          parser: EHSpiderParser.unlockArchivePage2DownloadArchivePageUrl,
++        ),
++        retryIf: (e) => e is DioException && e.type != DioExceptionType.cancel,
++        maxAttempts: _maxRetryTimes,
++      );
++
++      if (!result.success) {
++        snack('aria2PushFailed'.tr, result.msg, isShort: true);
++        return null;
++      }
++
++      if (result.url != null && result.url!.isNotEmpty) {
++        return result.url!;
++      }
++
++      await Future.delayed(_aria2ResolvePollingInterval);
++    }
++
++    snack('aria2PushFailed'.tr, 'archiveError'.tr, isShort: true);
++    return null;
++  }
++
+   Future<void> batchUpdateArchiveInDatabase(List<ArchiveDownloadedData> archives) async {
+     await appDb.transaction(() async {
+       for (ArchiveDownloadedData archive in archives) {
+@@ -631,6 +796,30 @@ class ArchiveDownloadService extends GetxController with GridBasePageServiceMixi
+     return FileUtil.truncateTitleToBytes(title, _maxFileNameBytes - reservedBytes);
+   }
+ 
++  String _buildAria2OutName(ArchiveDownloadedData archive) {
++    String template = downloadSetting.aria2FilenameTemplate.value.trim();
++    if (template.isEmpty) {
++      template = 'ArchiveV2 - {gid} - {title}.zip';
++    }
++
++    String out = template
++        .replaceAll('{gid}', archive.gid.toString())
++        .replaceAll('{title}', _computeSanitizedArchiveTitle(archive.title, 40))
++        .replaceAll('{uploader}', _computeSanitizedArchiveTitle(archive.uploader ?? '', 40))
++        .replaceAll('{category}', _computeSanitizedArchiveTitle(archive.category, 40));
++
++    out = out.replaceAll(RegExp(r'[/|?,:*"<>\\]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
++
++    if (out.isEmpty) {
++      out = 'ArchiveV2 - ${archive.gid} - ${_computeSanitizedArchiveTitle(archive.title, 40)}';
++    }
++    if (!out.toLowerCase().endsWith('.zip')) {
++      out = '$out.zip';
++    }
++
++    return out;
++  }
++
+   String computePackingFileDownloadPath(ArchiveDownloadedData archive) {
+     /// File name format: 'ArchiveV2 - {gid} - {title}.zip'
+     return join(downloadSetting.downloadPath.value, 'ArchiveV2 - ${archive.gid} - ${archive.sanitizedTitle}.zip');
+diff --git a/lib/src/service/aria2_service.dart b/lib/src/service/aria2_service.dart
+new file mode 100644
+index 0000000000000000000000000000000000000000..127ad473512c3800813a73c40709fb2f0e04a26d
+--- /dev/null
++++ b/lib/src/service/aria2_service.dart
+@@ -0,0 +1,132 @@
++import 'dart:convert';
++
++import 'package:dio/dio.dart';
++import 'package:get/get_utils/get_utils.dart';
++import 'package:jhentai/src/setting/download_setting.dart';
++
++import 'log.dart';
++
++Aria2Service aria2Service = Aria2Service();
++
++class Aria2Service {
++  bool get isReady => downloadSetting.enableAria2Push.value && downloadSetting.aria2RpcUrl.value.trim().isNotEmpty;
++
++  String _normalizedRpcUrl() {
++    String url = downloadSetting.aria2RpcUrl.value.trim();
++    if (url.isEmpty) {
++      return url;
++    }
++    if (!url.startsWith('http://') && !url.startsWith('https://')) {
++      url = 'http://$url';
++    }
++    if (!url.endsWith('/jsonrpc')) {
++      if (url.endsWith('/')) {
++        url = '${url}jsonrpc';
++      } else {
++        url = '$url/jsonrpc';
++      }
++    }
++    return url;
++  }
++
++  Map<String, dynamic> _parseJsonRpcResponse(dynamic data) {
++    if (data is Map<String, dynamic>) {
++      return data;
++    }
++    if (data is Map) {
++      return Map<String, dynamic>.from(data);
++    }
++    if (data is String && data.isNotEmpty) {
++      dynamic decoded = jsonDecode(data);
++      if (decoded is Map<String, dynamic>) {
++        return decoded;
++      }
++      if (decoded is Map) {
++        return Map<String, dynamic>.from(decoded);
++      }
++    }
++    throw Exception('Invalid aria2 response');
++  }
++
++  Future<String> addUri({
++    required String uri,
++    String? out,
++    String? dir,
++  }) async {
++    Dio dio = Dio(BaseOptions(
++      connectTimeout: Duration(milliseconds: downloadSetting.aria2ConnectTimeout.value),
++      receiveTimeout: Duration(milliseconds: downloadSetting.aria2ConnectTimeout.value),
++    ));
++
++    List<dynamic> params = [];
++    if (downloadSetting.aria2Secret.value.trim().isNotEmpty) {
++      params.add('token:${downloadSetting.aria2Secret.value.trim()}');
++    }
++    params.add([uri]);
++
++    Map<String, dynamic> options = {};
++    if (out != null && out.isNotEmpty) {
++      options['out'] = out;
++    }
++    if (dir != null && dir.isNotEmpty) {
++      options['dir'] = dir;
++    }
++    if (options.isNotEmpty) {
++      params.add(options);
++    }
++
++    Response response = await dio.post(
++      _normalizedRpcUrl(),
++      data: {
++        'jsonrpc': '2.0',
++        'id': DateTime.now().millisecondsSinceEpoch.toString(),
++        'method': 'aria2.addUri',
++        'params': params,
++      },
++    );
++
++    Map<String, dynamic> rpcResult = _parseJsonRpcResponse(response.data);
++
++    if (rpcResult['error'] != null) {
++      String error = rpcResult['error'] is Map ? (rpcResult['error']['message']?.toString() ?? 'Unknown aria2 error') : 'Unknown aria2 error';
++      throw Exception(error);
++    }
++
++    String? gid = rpcResult['result']?.toString();
++    if (gid.isBlank == true) {
++      throw Exception('Empty aria2 task id');
++    }
++
++    log.info('Pushed to aria2, gid: $gid');
++    return gid!;
++  }
++
++  Future<void> testConnection() async {
++    Dio dio = Dio(BaseOptions(
++      connectTimeout: Duration(milliseconds: downloadSetting.aria2ConnectTimeout.value),
++      receiveTimeout: Duration(milliseconds: downloadSetting.aria2ConnectTimeout.value),
++    ));
++
++    List<dynamic> params = [];
++    if (downloadSetting.aria2Secret.value.trim().isNotEmpty) {
++      params.add('token:${downloadSetting.aria2Secret.value.trim()}');
++    }
++
++    Response response = await dio.post(
++      _normalizedRpcUrl(),
++      data: {
++        'jsonrpc': '2.0',
++        'id': DateTime.now().millisecondsSinceEpoch.toString(),
++        'method': 'aria2.getVersion',
++        'params': params,
++      },
++    );
++
++    Map<String, dynamic> rpcResult = _parseJsonRpcResponse(response.data);
++
++    if (rpcResult['error'] != null) {
++      String error = rpcResult['error'] is Map ? (rpcResult['error']['message']?.toString() ?? 'Unknown aria2 error') : 'Unknown aria2 error';
++      throw Exception(error);
++    }
++  }
++}
+diff --git a/lib/src/setting/download_setting.dart b/lib/src/setting/download_setting.dart
+index 800037d1835ad0c01ee6f54b3b14333ccba5ffd9..690beb8484825736445b536f942c036d0ca19e19 100644
+--- a/lib/src/setting/download_setting.dart
++++ b/lib/src/setting/download_setting.dart
+@@ -34,6 +34,13 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
+   RxBool manageArchiveDownloadConcurrency = true.obs;
+   RxBool deleteArchiveFileAfterDownload = true.obs;
+   RxBool restoreTasksAutomatically = false.obs;
++  RxBool enableAria2Push = false.obs;
++  RxString aria2RpcUrl = 'http://127.0.0.1:6800/jsonrpc'.obs;
++  RxString aria2Secret = ''.obs;
++  RxString aria2DownloadDir = ''.obs;
++  RxString aria2FilenameTemplate = 'ArchiveV2 - {gid} - {title}.zip'.obs;
++  RxBool aria2DefaultPushSelected = false.obs;
++  RxInt aria2ConnectTimeout = 8000.obs;
+ 
+   @override
+   ConfigEnum get configEnum => ConfigEnum.downloadSetting;
+@@ -70,6 +77,13 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
+     manageArchiveDownloadConcurrency.value = map['manageArchiveDownloadConcurrency'] ?? manageArchiveDownloadConcurrency.value;
+     deleteArchiveFileAfterDownload.value = map['deleteArchiveFileAfterDownload'] ?? deleteArchiveFileAfterDownload.value;
+     restoreTasksAutomatically.value = map['restoreTasksAutomatically'] ?? restoreTasksAutomatically.value;
++    enableAria2Push.value = map['enableAria2Push'] ?? enableAria2Push.value;
++    aria2RpcUrl.value = map['aria2RpcUrl'] ?? aria2RpcUrl.value;
++    aria2Secret.value = map['aria2Secret'] ?? aria2Secret.value;
++    aria2DownloadDir.value = map['aria2DownloadDir'] ?? aria2DownloadDir.value;
++    aria2FilenameTemplate.value = map['aria2FilenameTemplate'] ?? aria2FilenameTemplate.value;
++    aria2DefaultPushSelected.value = map['aria2DefaultPushSelected'] ?? aria2DefaultPushSelected.value;
++    aria2ConnectTimeout.value = map['aria2ConnectTimeout'] ?? aria2ConnectTimeout.value;
+   }
+ 
+   @override
+@@ -92,6 +106,13 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
+       'manageArchiveDownloadConcurrency': manageArchiveDownloadConcurrency.value,
+       'deleteArchiveFileAfterDownload': deleteArchiveFileAfterDownload.value,
+       'restoreTasksAutomatically': restoreTasksAutomatically.value,
++      'enableAria2Push': enableAria2Push.value,
++      'aria2RpcUrl': aria2RpcUrl.value,
++      'aria2Secret': aria2Secret.value,
++      'aria2DownloadDir': aria2DownloadDir.value,
++      'aria2FilenameTemplate': aria2FilenameTemplate.value,
++      'aria2DefaultPushSelected': aria2DefaultPushSelected.value,
++      'aria2ConnectTimeout': aria2ConnectTimeout.value,
+     });
+   }
+ 
+@@ -225,6 +246,48 @@ class DownloadSetting with JHLifeCircleBeanWithConfigStorage implements JHLifeCi
+     await saveBeanConfig();
+   }
+ 
++  Future<void> saveEnableAria2Push(bool value) async {
++    log.debug('saveEnableAria2Push:$value');
++    enableAria2Push.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2RpcUrl(String value) async {
++    log.debug('saveAria2RpcUrl:$value');
++    aria2RpcUrl.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2Secret(String value) async {
++    log.debug('saveAria2Secret:${value.isEmpty ? '<empty>' : '<non-empty>'}');
++    aria2Secret.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2DownloadDir(String value) async {
++    log.debug('saveAria2DownloadDir:$value');
++    aria2DownloadDir.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2FilenameTemplate(String value) async {
++    log.debug('saveAria2FilenameTemplate:$value');
++    aria2FilenameTemplate.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2DefaultPushSelected(bool value) async {
++    log.debug('saveAria2DefaultPushSelected:$value');
++    aria2DefaultPushSelected.value = value;
++    await saveBeanConfig();
++  }
++
++  Future<void> saveAria2ConnectTimeout(int value) async {
++    log.debug('saveAria2ConnectTimeout:$value');
++    aria2ConnectTimeout.value = value;
++    await saveBeanConfig();
++  }
++
+   Future<void> _ensureDownloadDirExists() async {
+     try {
+       await Directory(downloadPath.value).create(recursive: true);
+diff --git a/lib/src/widget/eh_archive_dialog.dart b/lib/src/widget/eh_archive_dialog.dart
+index 14cbca02f9524352ddaf1a5bbef360953351478f..3677d8cbf64e90790db6a4ab23a3ab03844c4076 100644
+--- a/lib/src/widget/eh_archive_dialog.dart
++++ b/lib/src/widget/eh_archive_dialog.dart
+@@ -9,6 +9,7 @@ import 'package:jhentai/src/extension/widget_extension.dart';
+ import 'package:jhentai/src/model/gallery_archive.dart';
+ import 'package:jhentai/src/routes/routes.dart';
+ import 'package:jhentai/src/setting/archive_bot_setting.dart';
++import 'package:jhentai/src/setting/download_setting.dart';
+ import 'package:jhentai/src/utils/route_util.dart';
+ import 'package:jhentai/src/widget/eh_alert_dialog.dart';
+ import 'package:jhentai/src/widget/eh_asset.dart';
+@@ -55,12 +56,14 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
+   int? balance;
+   int? botCost;
+   bool useBot = archiveBotSetting.isReady;
++  bool pushToAria2 = false;
+ 
+   @override
+   void initState() {
+     super.initState();
+ 
+     group = widget.currentGroup ?? widget.candidates.firstOrNull ?? 'default'.tr;
++    pushToAria2 = downloadSetting.enableAria2Push.value && downloadSetting.aria2DefaultPushSelected.value;
+     candidates = List.of(widget.candidates);
+     candidates.remove(group);
+     candidates.insert(0, group);
+@@ -78,7 +81,7 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
+     return AlertDialog(
+       title: Text('chooseArchive'.tr),
+       content: SizedBox(
+-        height: UIConfig.archiveDialogBodyHeight,
++        height: UIConfig.archiveDialogBodyHeight + (downloadSetting.enableAria2Push.value ? 32 : 0),
+         child: LoadingStateIndicator(
+           loadingState: loadingState,
+           errorTapCallback: _getArchiveInfo,
+@@ -93,6 +96,7 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
+       mainAxisSize: MainAxisSize.min,
+       children: [
+         EHGroupNameSelector(candidates: candidates, currentGroup: group, listener: (g) => group = g),
++        if (downloadSetting.enableAria2Push.value) _buildPushToAria2Option().marginOnly(top: 6),
+         _buildSourceSelector().marginOnly(top: 12),
+         if (!useBot && archive.creditCount != null && archive.gpCount != null)
+           EHAsset(gpCount: archive.gpCount!, creditCount: archive.creditCount!).marginOnly(top: 12),
+@@ -262,6 +266,28 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
+     };
+   }
+ 
++  Widget _buildPushToAria2Option() {
++    return InkWell(
++      onTap: () => setState(() => pushToAria2 = !pushToAria2),
++      child: Row(
++        children: [
++          Checkbox(
++            value: pushToAria2,
++            onChanged: (value) => setState(() => pushToAria2 = value ?? false),
++            visualDensity: VisualDensity.compact,
++            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
++          ),
++          Expanded(
++            child: Text(
++              'pushArchiveToAria2'.tr,
++              style: TextStyle(fontSize: UIConfig.archiveDialogDownloadTextSize + 1),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
+   Widget _buildButtons() {
+     return Row(
+       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+@@ -279,7 +305,7 @@ class _EHArchiveDialogState extends State<EHArchiveDialog> {
+       text: isOriginal ? 'original'.tr : 'resample'.tr,
+       callback: _canDownload(isOriginal: isOriginal)
+           ? () => backRoute(
+-                result: (useBot: useBot, isOriginal: isOriginal, size: _computeSizeInBytes(isOriginal: isOriginal), group: group),
++                result: (useBot: useBot, isOriginal: isOriginal, size: _computeSizeInBytes(isOriginal: isOriginal), group: group, pushToAria2: pushToAria2),
+               )
+           : null,
+     );
